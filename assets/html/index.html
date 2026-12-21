@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Xenon 控制台</title>
+<link rel="stylesheet" href="/assets/css/index.css?v=3">
+</head>
+<body>
+<div id="login">
+  <h1>Xenon 控制台</h1>
+  <input id="loginUser" placeholder="用户名" value="xenon">
+  <input id="loginPass" type="password" placeholder="密码" value="xenon">
+  <button onclick="doLogin()">登录</button>
+  <div id="msg"></div>
+</div>
+
+<div id="app">
+  <div id="hamburger" onclick="toggleSidebar()">☰</div>
+  <div id="overlay" onclick="closeSidebar()"></div>
+
+  <div id="sidebar">
+    <div class="sidebar-title">Xenon 控制台</div>
+    <div class="item active" data-page="dashboard" onclick="showPage('dashboard')">仪表盘</div>
+    <div class="item" data-page="user" onclick="showPage('user')">用户</div>
+    <div class="item" data-page="apikey" onclick="showPage('apikey')">API Key</div>
+    <div class="item" onclick="window.open('https://github.com/xiaofangii2/small-model','_blank')">关于</div>
+  </div>
+
+  <div id="main">
+    <div id="page-dashboard" class="page">
+      <div class="card dash">
+        <h2>仪表盘</h2>
+        <div class="row"><span class="muted">模型</span><span id="dashModel">-</span></div>
+        <div class="row"><span class="muted">已用 Token</span><span id="dashTokens">0</span></div>
+      </div>
+      <div class="card">
+        <h2>请求日志</h2>
+        <div id="logList" class="log-box">暂无日志</div>
+      </div>
+    </div>
+
+    <div id="page-user" class="page hidden">
+      <div class="card">
+        <h2>修改用户名和密码</h2>
+        <input id="newName" placeholder="新用户名">
+        <input id="newPass" type="password" placeholder="新密码">
+        <input id="curPass" type="password" placeholder="当前密码（确认身份）">
+        <button onclick="updateUser()">修改</button>
+        <div id="userMsg" class="muted"></div>
+      </div>
+    </div>
+
+    <div id="page-apikey" class="page hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2>API Key 列表</h2>
+          <button class="btn-sm" onclick="openKeyModal()">创建 API Key</button>
+        </div>
+        <table class="keytable">
+          <thead><tr><th>名称</th><th>ID</th><th>Key</th><th style="width:64px">操作</th></tr></thead>
+          <tbody id="keyList"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 创建 API Key 弹窗（放进 #app 内，登录前不会显示） -->
+  <div id="keyModal" class="modal hidden">
+    <div class="modal-box">
+      <h3>创建 API Key</h3>
+      <input id="keyName" placeholder="Key 名称">
+      <div id="keyMsg" class="muted"></div>
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeKeyModal()">取消</button>
+        <button onclick="createKey()">确认创建</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 创建成功弹窗 -->
+  <div id="resultModal" class="modal hidden">
+    <div class="modal-box">
+      <h3>创建成功</h3>
+      <div class="result-tip muted">请立即保存此 Key，关闭后不会再次显示明文。</div>
+      <div class="result-key" id="resultKey"></div>
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="copyResultKey()">复制</button>
+        <button onclick="closeResultModal()">完成</button>
+      </div>
+      <div id="copyMsg" class="muted"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/js/index.js?v=3"></script>
+</body>
+</html>

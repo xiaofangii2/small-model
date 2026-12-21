@@ -25,6 +25,6 @@
     "v_head_dim": null,
     "expert_ffn_ratio": 0.5,
     "dtype": "bf16",
-    "model": "xenon-v1.1-flash",
+    "model": "xenon-v2-flash",
     "parameters": "1214"
 }

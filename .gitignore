@@ -1,4 +1,5 @@
 ai.spec
 dist/*
 build/*
-xenon-v1.1-flash.model
+xenon-v*-flash.model
+qwen3.8-2b.guff
