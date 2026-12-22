@@ -14,7 +14,17 @@ jobs:
   build:
     strategy:
       fail-fast: false
-    runs-on: ${{ matrix.os }}
+      matrix:
+        include:
+          - target_os: ubuntu-latest
+            artifact: xenon-linux-x86_64-release
+          - target_os: ubuntu-24.04-arm
+            artifact: xenon-linux-arm64-release
+          - target_os: windows-latest
+            artifact: xenon-windows-x86_64-release.exe
+          - target_os: windows-11-arm
+            artifact: xenon-windows-arm64-release.exe
+    runs-on: ${{ matrix.target_os }}
 
     steps:
       - name: Checkout
