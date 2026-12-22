@@ -16,16 +16,20 @@ import sys
 import tarfile
 import random
 import hashlib
+import subprocess
+import threading
 import unicodedata
 import logging
 from flask import Flask, request, Response, jsonify, send_from_directory
 
 app = Flask(__name__)
 
+# 关闭 Flask/werkzeug 默认日志
 log = logging.getLogger('werkzeug')
 log.setLevel(logging.ERROR)
 app.logger.disabled = True
 
+# 脚本所在目录 / model 目录 / 语料目录 / config 目录 / assets 目录
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(BASE_DIR, "model")
 CORPUS_DIR = os.path.join(MODEL_DIR, "corpus")
@@ -37,13 +41,20 @@ ASSETS_DIR = os.path.join(BASE_DIR, "assets")
 MODEL_PACK_PATH = None
 MODEL_NAME = "xenon-v2.0-flash"
 
+# 默认账号密码
 DEFAULT_USER = "xenon"
 DEFAULT_PASS = "xenon"
 
-GUI_ENABLED = "-web" in sys.argv
+# 是否启用 Web 界面（-web 或 -gui 时启用）
+GUI_ENABLED = ("-web" in sys.argv) or ("-gui" in sys.argv)
+
+# token 统计（内存累计，启动时从 other.ini 同步）
 TOKEN_USED = 0
+
+# 请求日志缓存
 REQUEST_LOGS = []
 
+# 归一化文本：不区分大小写、不区分中英文标点、不区分空格（直接移除标点，不做映射）
 def normalize_text(text):
     if not text:
         return ""
@@ -53,9 +64,11 @@ def normalize_text(text):
     text = re.sub(r'[^\w\u4e00-\u9fff]', '', text)
     return text
 
+# sha256
 def sha256_hex(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
+# 读取 other.ini
 def read_other_ini():
     data = {}
     if not os.path.isfile(OTHER_INI):
@@ -77,6 +90,7 @@ def read_other_ini():
         pass
     return data
 
+# 写 other.ini
 def write_other_ini(data):
     os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(OTHER_INI, "w", encoding="utf-8") as f:
@@ -86,6 +100,7 @@ def write_other_ini(data):
                 f.write(f"{k}={v}\n")
             f.write("\n")
 
+# 读取累计 Token
 def get_tokens():
     cfg = read_other_ini()
     user = cfg.get("User", {})
@@ -94,6 +109,7 @@ def get_tokens():
     except Exception:
         return 0
 
+# 累加 Token 到 other.ini 的 [User] 下
 def add_tokens(n):
     global TOKEN_USED
     if n <= 0:
@@ -108,6 +124,7 @@ def add_tokens(n):
     user["Token"] = str(cur + n)
     write_other_ini(cfg)
 
+# 启动时检查 model.json，打包 model/ 目录为 <模型名>.model
 def pack_model():
     global MODEL_PACK_PATH, MODEL_NAME
     MODEL_NAME = "xenon-v2.0-flash"
@@ -125,6 +142,7 @@ def pack_model():
         tar.add(MODEL_DIR, arcname="model")
     MODEL_PACK_PATH = pack_path
 
+# 查表：从打包文件里读取 model/corpus/<key>
 def lookup_corpus(user_input):
     key = normalize_text(user_input)
     if not key:
@@ -145,6 +163,7 @@ def lookup_corpus(user_input):
     except Exception:
         return FALLBACK_TEXT
 
+# 估算 token：按 2/3/4/1 字一个 token，概率 2>3>1>4
 def estimate_tokens(text):
     if not text:
         return 0
@@ -160,6 +179,7 @@ def estimate_tokens(text):
         per = 4
     return max(1, (n + per - 1) // per)
 
+# 从请求体中提取用户输入文本
 def extract_user_text(data, api_type):
     messages = data.get("messages")
     if messages and isinstance(messages, list):
@@ -202,6 +222,7 @@ def extract_user_text(data, api_type):
                 return " ".join(texts)
     return ""
 
+# API Key 校验：从请求头或 body 取 key，sha256 后与 other.ini 中所有 key 比对
 def check_api_key():
     key = None
     auth = request.headers.get("Authorization", "")
@@ -221,6 +242,7 @@ def check_api_key():
             return True
     return False
 
+# ---------- 日志 ----------
 def write_log(level, status_code, protocol):
     ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
     line = f"[{ts}] [{level}] {status_code} {protocol}"
@@ -229,7 +251,7 @@ def write_log(level, status_code, protocol):
     if len(REQUEST_LOGS) > 200:
         REQUEST_LOGS[:] = REQUEST_LOGS[-200:]
 
-# ---------- 协议响应函数（同前，略） ----------
+# ---------- OpenAI Chat Completions ----------
 def openai_chat_response(data, content_text):
     return {
         "id": "chatcmpl-test",
@@ -256,6 +278,7 @@ def openai_chat_stream(data, content_text):
         yield f"data: {json.dumps(c, ensure_ascii=False)}\n\n"
     yield "data: [DONE]\n\n"
 
+# ---------- OpenAI Responses ----------
 def openai_responses_response(data, content_text):
     return {
         "id": "resp_test",
@@ -285,6 +308,7 @@ def openai_responses_stream(data, content_text):
     for e in events:
         yield f"event: {e['type']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
 
+# ---------- Anthropic Messages ----------
 def anthropic_response(data, content_text):
     return {
         "id": "msg_test_001",
@@ -310,6 +334,7 @@ def anthropic_stream(data, content_text):
     for name, payload in events:
         yield f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+# ---------- Xefex/2.0 ----------
 def xefex_flat(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
@@ -368,6 +393,7 @@ def extract_xefex_user_text(data):
                         return " ".join(texts)
     return ""
 
+# ---------- 请求后日志 ----------
 @app.after_request
 def after_request(response):
     proto = request.environ.get("SERVER_PROTOCOL", "HTTP/1.1")
@@ -381,6 +407,7 @@ def after_request(response):
     write_log(level, code, proto)
     return response
 
+# ---------- 路由：根目录与静态资源 ----------
 @app.route("/", methods=["GET"])
 def root():
     if not GUI_ENABLED:
@@ -391,6 +418,7 @@ def root():
 def assets(filename):
     return send_from_directory(ASSETS_DIR, filename)
 
+# ---------- 路由：API 接口（全部校验 API Key） ----------
 @app.route(f"{API_PREFIX}/chat/completions", methods=["POST"])
 def chat_completions():
     if not check_api_key():
@@ -451,6 +479,7 @@ def xefex_chat():
         return Response(xefex_chat_stream(content_text), mimetype="text/event-stream")
     return Response(xefex_flat(xefex_chat_response(content_text)), mimetype="application/json")
 
+# ---------- GUI 接口 ----------
 LOGIN_STATE = {"ok": False, "need_change": False}
 
 @app.route("/gui/login", methods=["POST"])
@@ -556,7 +585,10 @@ if __name__ == "__main__":
     if "-reset" in sys.argv and os.path.isfile(OTHER_INI):
         os.remove(OTHER_INI)
         print("已重置 config/other.ini", flush=True)
+
     TOKEN_USED = get_tokens()
+    GUI_MODE = "-gui" in sys.argv
+
     print(f"语料目录: {CORPUS_DIR}", flush=True)
     print(f"监听地址: http://{HOST}:{PORT}", flush=True)
     pack_model()
@@ -564,5 +596,16 @@ if __name__ == "__main__":
         print(f"模型包: {MODEL_PACK_PATH}", flush=True)
     else:
         print("模型包: 未找到 model/model.json，跳过打包", flush=True)
+
+    if GUI_MODE:
+        env = os.environ.copy()
+        env["XENON_HOST"] = "127.0.0.1"
+        env["XENON_PORT"] = str(PORT)
+        gui_py = os.path.join(ASSETS_DIR, "py", "gui.py")
+        def launch_gui():
+            time.sleep(0.8)
+            subprocess.Popen([sys.executable, gui_py], env=env)
+        threading.Thread(target=launch_gui, daemon=True).start()
+
     logging.getLogger('werkzeug').disabled = True
     app.run(host=HOST, port=PORT, threaded=True)
