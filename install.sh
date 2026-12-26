@@ -96,10 +96,10 @@ printf "    · 将 ${CYAN}%s${NC} 加入 PATH\n" "$BIN_DIR"
 printf "\n"
 ask "确认安装？[y/N]："
 read -r CONFIRM
-case "$CONFIRM" in
-  y|Y|yes|YES) ;;
-  *) err "已取消安装"; exit 0 ;;
-esac
+if [ "$CONFIRM" != "y" ] && [ "$CONFIRM" != "Y" ] && [ "$CONFIRM" != "yes" ] && [ "$CONFIRM" != "YES" ]; then
+  err "已取消安装"
+  exit 0
+fi
 
 step "第 3 步 / 共 6 步：克隆仓库"
 mkdir -p "$INSTALL_ROOT/projects" "$BIN_DIR"
@@ -108,14 +108,11 @@ if [ -d "$PROJECT_DIR" ]; then
   warn "目录已存在：$PROJECT_DIR"
   ask "是否删除后重新克隆？[y/N]："
   read -r RECLONE
-  case "$RECLONE" in
-    y|Y|yes|YES)
-      rm -rf "$PROJECT_DIR"
-      ;;
-    *)
-      warn "保留现有目录，跳过克隆"
-      ;;
-  esac
+  if [ "$RECLONE" = "y" ] || [ "$RECLONE" = "Y" ] || [ "$RECLONE" = "yes" ] || [ "$RECLONE" = "YES" ]; then
+    rm -rf "$PROJECT_DIR"
+  else
+    warn "保留现有目录，跳过克隆"
+  fi
 fi
 
 if [ ! -d "$PROJECT_DIR" ]; then
@@ -172,7 +169,6 @@ cd "$PROJECT_DIR"
 if [ ! -d "$VENV_DIR" ]; then
   python3 -m venv "$VENV_DIR" --system-site-packages
 fi
-# shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
 python -m pip install --upgrade pip
 python -m pip install flask pywebview
@@ -185,14 +181,7 @@ ok "Python 依赖安装完成"
 printf "  虚拟环境：${DIM}%s${NC}\n" "$VENV_DIR"
 
 step "第 5 步 / 共 6 步：配置 PATH"
-SHELL_RC="$HOME/.profile"
-if [ -n "$SHELL" ]; then
-  if [[ "$SHELL" == *zsh ]]; then
-    SHELL_RC="$HOME/.zshrc"
-  elif [[ "$SHELL" == *bash ]]; then
-    SHELL_RC="$HOME/.bashrc"
-  fi
-fi
+SHELL_RC="$HOME/.bashrc"
 
 PATH_LINE="export PATH=\"$BIN_DIR:\$PATH\""
 if [ -f "$SHELL_RC" ] && grep -Fq "$BIN_DIR" "$SHELL_RC"; then
@@ -227,7 +216,7 @@ printf "    ${CYAN}xenon start -gui${NC}     桌面窗口\n"
 printf "    ${CYAN}xenon stop${NC}           停止服务\n"
 printf "    ${CYAN}xenon -help${NC}          查看帮助\n"
 printf "\n"
-printf "  ${YELLOW}提示：请重新打开终端或执行 source %s 使 PATH 生效${NC}\n" "$SHELL_RC"
+printf "  ${YELLOW}提示：请执行 source %s 使 PATH 生效${NC}\n" "$SHELL_RC"
 printf "  ${YELLOW}提示：xenon 已自动使用 $VENV_DIR 里的 Python${NC}\n"
 printf "\n"
 hr
