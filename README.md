@@ -1,61 +1,89 @@
 # Small Model (小模型)
 
-**Small Model** 是一个专为测试与开发调试设计的轻量级 Mock 服务。它基于 Flask 实现，兼容 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages，并内置自制 **Xefex/2.0** 协议。支持语料查表、模型打包、API Key 鉴权、Token 统计以及 Web 控制台。
+**Small Model** 是一个专为测试与开发调试设计的轻量级 Mock 服务。它基于 Flask 实现，兼容 **OpenAI Components**、**OpenAI Responses**、**Anthropic Messages**，并内置自制 **Xefex/2.0** 协议。支持多模型加载、语料查表、模型打包、API Key 鉴权、Token 统计以及 Web 控制台。
 
 ---
 
 ## 核心特性
 
-- **多协议支持**：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Xefex/2.0
+- **多协议支持**：OpenAI Components、OpenAI Responses、Anthropic Messages、Xefex/2.0
 - **流式与非流式**：所有聊天端点同时支持 JSON 与 SSE 流式输出
+- **多模型加载**：配置区逐个声明模型，启动时自动打包为 `.model`（tar.xz）并解压到内存
 - **语料查表**：输入归一化后查表，不区分大小写、不区分中英文标点、不区分空格
-- **模型打包**：启动时检查 `model/model.json`，将 `model/` 打包为 `xenon-v2.0-flash.model`（tar.xz）
 - **兜底文本**：语料不存在时返回 `服务器繁忙,请稍后再试`
 - **API Key 鉴权**：所有模型与聊天接口均校验 API Key，Key 以 SHA-256 存储在 `config/other.ini`
 - **Web 控制台**：`-web` 启动，默认账号密码 `xenon / xenon`，首次登录强制改密
-- **仪表盘与日志**：显示模型、累计 Token（按 1/2/3/4 字估算，概率 2>3>1>4）、实时请求日志
+- **桌面窗口**：`-gui` 通过 `assets/py/gui.py` 以窗口形式加载控制台
+- **仪表盘与日志**：显示模型、累计 Token、实时请求日志
 - **零成本**：完全本地运行，无网络依赖
 
 ---
 
-## 快速开始
+## 快速安装
 
-### 环境要求
+### 一键安装脚本
 
-- Python 3.x
-- 依赖：Flask
+项目根目录提供 `install.sh`，支持选择 Gitee 镜像或 GitHub 源站，自动克隆到 `~/.local/projects/small-model`，创建虚拟环境、安装依赖、配置 PATH，并把 `xenon` 命令安装到 `~/.local/bin`。
 
-### 安装
+执行：
 
-    pip install -r requirements.txt
+    bash install.sh
 
-### 启动
+安装完成后重新打开终端，即可使用：
 
-普通模式（根目录返回提示 JSON）：
+    xenon start
+    xenon start -web
+    xenon start -gui
+    xenon stop
+    xenon -help
+
+### 手动安装
+
+环境要求：Python 3.x、git、Flask、pywebview（`-gui` 可选）。
+
+安装依赖：
+
+    pip install flask pywebview
+
+启动服务：
 
     python3 app.py
 
-Web 控制台模式：
+Web 控制台：
 
     python3 app.py -web
 
-重置配置（清除 `config/other.ini`，恢复默认 `xenon/xenon`）：
+桌面窗口：
+
+    python3 app.py -gui
+
+重置配置：
 
     python3 app.py -reset -web
 
-服务默认监听 `0.0.0.0:17328`，路由前缀 `/v1`。
-
-启动输出示例：
-
-    语料目录: <脚本目录>/model/corpus
-    监听地址: http://0.0.0.0:17328
-    模型包: <脚本目录>/xenon-v2.0-flash.model
+默认端口 `17328`，可在源码配置区修改 `PORT`。
 
 ---
 
 ## 配置说明
 
-配置位于源码开头：
+配置位于源码开头，模型逐个声明，全大写无下划线，用 `# ============== 代码 ===============` 与逻辑代码分隔：
+
+    HOST = "0.0.0.0"
+    PORT = 17328
+    API_PREFIX = "/v1"
+    FALLBACK_TEXT = "服务器繁忙,请稍后再试"
+
+    MODEL1 = "xenon-v2.0-flash"
+
+    ENABLED_MODELS = [MODEL1]
+
+增加模型时：
+
+    MODEL1 = "xenon-v2.0-flash"
+    MODEL2 = "xenon-v2.0-pro"
+
+    ENABLED_MODELS = [MODEL1, MODEL2]
 
 | 配置项 | 说明 | 默认值 |
 | :--- | :--- | :--- |
@@ -63,89 +91,134 @@ Web 控制台模式：
 | `PORT` | 监听端口 | `17328` |
 | `API_PREFIX` | OpenAI/Anthropic 路由前缀 | `/v1` |
 | `FALLBACK_TEXT` | 查表兜底文本 | `服务器繁忙,请稍后再试` |
-| `MODEL` | 模型列表中的模型 | `xenon-v2.0-flash` |
-| `MODELS` | `/v1/models` 返回列表 | `[MODEL]` |
-
-Xefex/2.0 的 `agent`、`protocol`、`server`、`format` 常量写在对应函数中。
+| `MODEL1`... | 模型 id 声明 | `xenon-v2.0-flash` |
+| `ENABLED_MODELS` | 启用的模型列表 | `[MODEL1]` |
 
 ---
 
-## 语料与模型包
+## 目录结构
 
-### 目录结构
-
-    <脚本目录>/
+    small-model/
     ├── app.py
+    ├── install.sh
+    ├── xenon
     ├── requirements.txt
     ├── assets/
     │   ├── html/index.html
     │   ├── css/index.css
-    │   └── js/index.js
+    │   ├── js/index.js
+    │   └── py/gui.py
     ├── config/
-    │   └── other.ini            # 用户、Token、API Key（运行时生成）
-    ├── model/
-    │   ├── model.json           # 模型元数据
-    │   └── corpus/              # 语料目录，文件名即归一化后的输入，无后缀
-    └── xenon-v2.0-flash.model   # 启动时打包生成（tar.xz）
+    │   └── other.ini
+    ├── build/
+    │   └── model/
+    │       └── xenon-v2.0-flash.model
+    └── model/
+        └── xenon-v2.0-flash/
+            ├── config.json
+            ├── model.json
+            └── corpus/
+                ├── 你好
+                └── 资源包在哪下载
 
-### model.json 示例
+- `model/<目录>/` 是源模型目录，需手动放入 `config.json`、`model.json` 和 `corpus/`。
+- `build/model/<id>.model` 启动时自动生成，内部为 `tar.xz` 格式，根目录直接是 `config.json`、`model.json`、`corpus/`。
+- `config/other.ini` 运行时自动生成，保存用户、Token、API Key。
+- `assets/` 为 Web 控制台静态资源及桌面窗口脚本。
+
+---
+
+## 模型配置
+
+### `model/<模型目录>/config.json`
 
     {
-        "vocab_size": 512,
-        "dim": 256,
-        "inter_dim": 512,
-        "moe_inter_dim": 256,
-        "n_layers": 8,
-        "n_dense_layers": 4,
-        "dense_layer_stride": 2,
-        "n_heads": 8,
-        "n_kv_heads": 4,
-        "head_dim": 32,
-        "n_routed_experts": 64,
-        "n_shared_experts": 1,
-        "n_activated_experts": 1,
-        "route_scale": 1.0,
-        "score_func": "sigmoid",
-        "norm_topk_prob": false,
-        "rope_theta": 500000,
-        "use_qk_norm": false,
-        "use_mla": false,
-        "q_lora_rank": null,
-        "kv_lora_rank": null,
-        "qk_nope_head_dim": null,
-        "qk_rope_head_dim": null,
-        "v_head_dim": null,
-        "expert_ffn_ratio": 0.5,
-        "dtype": "bf16",
-        "model": "xenon-v2.0-flash",
-        "parameters": "1214"
+      "model": [
+        {
+          "name": "Xenon 2.0 Flash",
+          "id": "xenon-v2.0-flash",
+          "parameters": "7B",
+          "MoE": false,
+          "activate": "7B"
+        }
+      ]
     }
 
-### 查表规则
+字段说明：
 
-1. 从请求中提取用户输入
+- `name`：显示名称，可含中文和空格
+- `id`：模型 ID，仅英文、数字、`-`，必须与 `ENABLED_MODELS` 中声明的一致
+- `parameters`：模型总参数量，单位 `B`
+- `MoE`：`true` / `false`
+- `activate`：每次激活参数量，单位 `B`
+
+### `model/<模型目录>/model.json`
+
+    {
+      "vocab_size": 512,
+      "dim": 256,
+      "inter_dim": 512,
+      "moe_inter_dim": 256,
+      "n_layers": 8,
+      "n_dense_layers": 4,
+      "dense_layer_stride": 2,
+      "n_heads": 8,
+      "n_kv_heads": 4,
+      "head_dim": 32,
+      "n_routed_experts": 64,
+      "n_shared_experts": 1,
+      "n_activated_experts": 1,
+      "route_scale": 1.0,
+      "score_func": "sigmoid",
+      "norm_topk_prob": false,
+      "rope_theta": 500000,
+      "use_qk_norm": false,
+      "use_mla": false,
+      "q_lora_rank": null,
+      "kv_lora_rank": null,
+      "qk_nope_head_dim": null,
+      "qk_rope_head_dim": null,
+      "v_head_dim": null,
+      "expert_ffn_ratio": 0.5,
+      "dtype": "bf16",
+      "model": "xenon-v2.0-flash",
+      "parameters": "1214"
+    }
+
+### 语料规则
+
+1. 语料放在 `model/<模型目录>/corpus/` 下，无后缀，文件名即归一化后的输入
 2. 归一化：NFKC → 小写 → 去空白 → 去标点（保留字母数字下划线和中文）
-3. 在 `xenon-v2.0-flash.model` 中查找 `model/corpus/<归一化文本>`
-4. 找到返回内容，找不到返回兜底文本
+3. 启动时打包进 `.model` 并解压到内存，查表只查归一化后的 key
+4. 找不到返回 `服务器繁忙,请稍后再试`
 
-修改 `model/corpus` 后需重启服务重新打包。
+---
+
+## 启动流程
+
+每次启动依次执行：
+
+1. `Building model... |` 转圈，重新打包所有启用模型到 `build/model/<id>.model`，完成后清掉该行
+2. `Loading model... |` 转圈，解压 `.model` 到内存，完成后该行保留并补 `ok`
+3. 等待后启动 Flask 服务
+
+`-gui` 时额外调用 `assets/py/gui.py` 打开桌面窗口。
 
 ---
 
 ## Web 控制台
 
-启动 `python3 app.py -web` 后访问：
+启动 `python3 app.py -web` 或 `xenon start -web`，访问：
 
     http://<服务器IP>:17328/
 
 - 默认账号密码：`xenon` / `xenon`
-- 首次登录跳转“用户”页，要求修改用户名和密码
-- 修改成功后写入 `config/other.ini` 的 `[User]` 段，密码存 SHA-256
+- 首次登录跳转用户页，要求修改用户名和密码
 - 侧边栏包含：仪表盘、用户、API Key、关于（跳转 GitHub）
-- 仪表盘显示模型、累计 Token、请求日志（深色终端风格）
-- API Key 页面支持弹窗创建、自定义弹窗展示明文 Key（仅显示一次）、一键复制、列表打码显示、删除
+- 仪表盘显示模型、累计 Token、深色终端风格请求日志
+- API Key 页支持弹窗创建、自定义弹窗展示明文 Key（仅显示一次）、一键复制、列表打码、删除
 
-### config/other.ini 格式
+### `config/other.ini` 格式
 
     [User]
     Name=用户名
@@ -162,15 +235,15 @@ Xefex/2.0 的 `agent`、`protocol`、`server`、`format` 常量写在对应函�
 
 ## 协议支持
 
-| 协议 | 端点 | 鉴权 |
+| 协议 | 端点 | 日志名 |
 | :--- | :--- | :--- |
-| OpenAI Chat Completions | `POST /v1/chat/completions` | API Key |
-| OpenAI Responses | `POST /v1/responses` | API Key |
-| Anthropic Messages | `POST /v1/messages` | API Key |
-| OpenAI 模型列表 | `GET /v1/models` | API Key |
-| Xefex/2.0 模型列表 | `GET /v2.0/models` | API Key |
-| Xefex/2.0 聊天 | `POST /v2.0/protocol/chat` | API Key |
-| 根目录 | `GET /` | 无 |
+| OpenAI Components | `POST /v1/chat/completions` | `OpenAI Components` |
+| OpenAI Responses | `POST /v1/responses` | `OpenAI Responses` |
+| Anthropic Messages | `POST /v1/messages` | `Anthropic Messages` |
+| OpenAI 模型列表 | `GET /v1/models` | `OpenAI Models` |
+| Xefex/2.0 模型列表 | `GET /v2.0/models` | `Xefex/2.0` |
+| Xefex/2.0 聊天 | `POST /v2.0/protocol/chat` | `Xefex/2.0` |
+| 根目录 | `GET /` | `Web` |
 
 API Key 传递方式（任选其一）：
 
@@ -182,37 +255,33 @@ API Key 传递方式（任选其一）：
 
 ---
 
-### 1. OpenAI Chat Completions
+### OpenAI Components
 
     curl -X POST http://localhost:17328/v1/chat/completions \
       -H "Content-Type: application/json" \
       -H "Authorization: Bearer <你的Key>" \
       -d '{
         "model": "xenon-v2.0-flash",
-        "messages": [{"role": "user", "content": "你好"}],
+        "messages": [{"role": "user", "content": "资源包在哪下载"}],
         "stream": false
       }'
 
 `stream: true` 时返回 SSE `chat.completion.chunk`，以 `data: [DONE]` 结束。
 
----
-
-### 2. OpenAI Responses
+### OpenAI Responses
 
     curl -X POST http://localhost:17328/v1/responses \
       -H "Content-Type: application/json" \
       -H "Authorization: Bearer <你的Key>" \
       -d '{
         "model": "xenon-v2.0-flash",
-        "input": [{"role": "user", "content": "你好"}],
+        "input": [{"role": "user", "content": "资源包在哪下载"}],
         "stream": false
       }'
 
 流式事件：`response.created` → `response.output_text.delta` → `response.completed`。
 
----
-
-### 3. Anthropic Messages
+### Anthropic Messages
 
     curl -X POST http://localhost:17328/v1/messages \
       -H "Content-Type: application/json" \
@@ -221,62 +290,48 @@ API Key 传递方式（任选其一）：
       -d '{
         "model": "xenon-v2.0-flash",
         "max_tokens": 1024,
-        "messages": [{"role": "user", "content": "你好"}],
+        "messages": [{"role": "user", "content": "资源包在哪下载"}],
         "stream": false
       }'
 
 流式事件：`message_start` → `content_block_delta` → `message_stop`。
 
----
-
-### 4. 模型列表
+### 模型列表
 
     curl -X GET http://localhost:17328/v1/models \
       -H "Authorization: Bearer <你的Key>"
 
-返回：
+### Xefex/2.0
 
-    {"data":[{"id":"xenon-v2.0-flash","object":"model","type":"model"}]}
-
----
-
-### 5. Xefex/2.0
-
-协议名 `Xefex/2.0` 在 `protocol` 字段，压缩形态 `Xefex-Flat` 在 `format` 字段，路径为 `/v2.0/...`。
+协议名 `Xefex/2.0` 在 `protocol` 字段，压缩形态 `Xefex-Flat` 在 `format` 字段，路径 `/v2.0/...`。
 
 模型列表：
 
     curl -s http://localhost:17328/v2.0/models \
       -H "Authorization: Bearer <你的Key>"
 
-返回（一行压缩 JSON）：
+返回：
 
-    {"code":0,"message":"ok","data":{"agent":"Xenon","protocol":"Xefex/2.0","server":"xfxz","models":[{"id":"xenon-v2.0-flash"}],"format":"Xefex-Flat"}}
+    {"code":0,"message":"ok","data":{"agent":"Xenon","protocol":"Xefex/2.0","server":"xfxz","models":[{"id":"xenon-v2.0-flash","name":"Xenon 2.0 Flash"}],"format":"Xefex-Flat"}}
 
-聊天（非流式）：
+聊天：
 
     curl -s -X POST http://localhost:17328/v2.0/protocol/chat \
       -H "Content-Type: application/json" \
       -H "Authorization: Bearer <你的Key>" \
       -d '{
         "model": "xenon-v2.0-flash",
-        "messages": [{"role": "user", "content": "今天服务器好热闹啊"}],
-        "stream": false,
-        "temperature": 0.7,
-        "max_tokens": 512,
-        "player": "Steve",
-        "session_id": "xfxz-001"
+        "messages": [{"role": "user", "content": "资源包在哪下载"}],
+        "stream": false
       }'
 
 返回：
 
     {"code":0,"message":"ok","data":{"agent":"Xenon","protocol":"Xefex/2.0","server":"xfxz","reply":"...","model":"xenon-v2.0-flash","format":"Xefex-Flat","token":{"prompt":1,"completion":1,"total":2}}}
 
-流式依次输出 `start`、`delta`、`done` 三个 `data: <压缩JSON>`，最后 `data: [DONE]`。
+流式依次输出 `start`、`delta`、`done`，最后 `data: [DONE]`。
 
----
-
-### 6. 根目录
+### 根目录
 
 非 `-web` 模式：
 
@@ -285,8 +340,6 @@ API Key 传递方式（任选其一）：
 返回：
 
     {text:"你要对这个小可爱干嘛?"}
-
-`-web` 模式返回控制台 HTML。
 
 ---
 
@@ -301,16 +354,14 @@ API Key 传递方式（任选其一）：
 
 ## 日志
 
-启动时输出一次语料目录、监听地址、模型包路径。
+每次请求输出一行并存入内存日志：
 
-每次请求输出一行并存入内存日志（控制台仪表盘实时轮询显示）：
-
-    [时间] [类型] 状态码 协议
+    [时间] [类型] 状态码 AI协议
 
 例如：
 
-    [2026-12-21 12:00:00] [普通] 200 HTTP/1.1
-    [2026-12-21 12:00:01] [警告] 401 HTTP/1.1
+    [2026-12-26 09:04:02] [普通] 200 OpenAI Responses
+    [2026-12-26 09:03:09] [警告] 404 OpenAI Components
 
 状态码 ≥500 为 `错误`，≥400 为 `警告`，其余 `普通`。werkzeug 默认日志已关闭。
 

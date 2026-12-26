@@ -1,0 +1,11 @@
+{
+  "model": [
+    {
+      "name": "Xenon 2.0 Flash",
+      "id": "xenon-v2.0-flash",
+      "parameters": "7B",
+      "MoE": false,
+      "activate": "7B"
+    }
+  ]
+}

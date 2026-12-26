@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -e
+
+BASE="$HOME/.local"
+PROJECT="$BASE/projects/small-model"
+VENV="$PROJECT/.venv"
+
+cd "$BASE"
+cd "$PROJECT"
+
+if [ -x "$VENV/bin/python" ]; then
+  PY="$VENV/bin/python"
+else
+  PY="python3"
+fi
+
+show_help() {
+  echo "用法:"
+  echo "  xenon start             启动服务（默认）"
+  echo "  xenon start -web        Web 控制台模式"
+  echo "  xenon start -gui        桌面窗口模式"
+  echo "  xenon stop              停止服务"
+  echo "  xenon -help             显示帮助"
+}
+
+if [ $# -eq 0 ]; then
+  show_help
+  exit 0
+fi
+
+case "$1" in
+  start)
+    shift
+    EXTRA=""
+    for arg in "$@"; do
+      case "$arg" in
+        -web) EXTRA="$EXTRA -web" ;;
+        -gui) EXTRA="$EXTRA -gui" ;;
+        *) EXTRA="$EXTRA $arg" ;;
+      esac
+    done
+    echo "启动 Xenon..."
+    "$PY" app.py $EXTRA
+    ;;
+  stop)
+    PIDS=$(pgrep -f "python.*app.py" || true)
+    if [ -z "$PIDS" ]; then
+      echo "Xenon 未运行"
+      exit 0
+    fi
+    echo "停止 Xenon..."
+    kill $PIDS 2>/dev/null || true
+    echo "已停止"
+    ;;
+  -help|--help|-h|help)
+    show_help
+    ;;
+  *)
+    echo "未知参数：$1"
+    show_help
+    exit 1
+    ;;
+esac

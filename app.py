@@ -5,8 +5,11 @@ PORT = 17328
 API_PREFIX = "/v1"
 FALLBACK_TEXT = "服务器繁忙,请稍后再试"
 
-MODEL = "xenon-v2.0-flash"
-MODELS = [MODEL]
+MODEL1 = "xenon-v2.0-flash"
+
+ENABLED_MODELS = [MODEL1]
+
+# ============== 代码 ===============
 
 import json
 import time
@@ -24,37 +27,27 @@ from flask import Flask, request, Response, jsonify, send_from_directory
 
 app = Flask(__name__)
 
-# 关闭 Flask/werkzeug 默认日志
 log = logging.getLogger('werkzeug')
 log.setLevel(logging.ERROR)
 app.logger.disabled = True
 
-# 脚本所在目录 / model 目录 / 语料目录 / config 目录 / assets 目录
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_DIR = os.path.join(BASE_DIR, "model")
-CORPUS_DIR = os.path.join(MODEL_DIR, "corpus")
-MODEL_JSON = os.path.join(MODEL_DIR, "model.json")
+MODEL_SRC_DIR = os.path.join(BASE_DIR, "model")
+BUILD_MODEL_DIR = os.path.join(BASE_DIR, "build", "model")
 CONFIG_DIR = os.path.join(BASE_DIR, "config")
 OTHER_INI = os.path.join(CONFIG_DIR, "other.ini")
 ASSETS_DIR = os.path.join(BASE_DIR, "assets")
 
-MODEL_PACK_PATH = None
-MODEL_NAME = "xenon-v2.0-flash"
-
-# 默认账号密码
 DEFAULT_USER = "xenon"
 DEFAULT_PASS = "xenon"
 
-# 是否启用 Web 界面（-web 或 -gui 时启用）
 GUI_ENABLED = ("-web" in sys.argv) or ("-gui" in sys.argv)
-
-# token 统计（内存累计，启动时从 other.ini 同步）
 TOKEN_USED = 0
-
-# 请求日志缓存
 REQUEST_LOGS = []
 
-# 归一化文本：不区分大小写、不区分中英文标点、不区分空格（直接移除标点，不做映射）
+LOADED_MODELS = {}
+MODEL_ORDER = []
+
 def normalize_text(text):
     if not text:
         return ""
@@ -64,11 +57,9 @@ def normalize_text(text):
     text = re.sub(r'[^\w\u4e00-\u9fff]', '', text)
     return text
 
-# sha256
 def sha256_hex(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
-# 读取 other.ini
 def read_other_ini():
     data = {}
     if not os.path.isfile(OTHER_INI):
@@ -90,7 +81,6 @@ def read_other_ini():
         pass
     return data
 
-# 写 other.ini
 def write_other_ini(data):
     os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(OTHER_INI, "w", encoding="utf-8") as f:
@@ -100,7 +90,6 @@ def write_other_ini(data):
                 f.write(f"{k}={v}\n")
             f.write("\n")
 
-# 读取累计 Token
 def get_tokens():
     cfg = read_other_ini()
     user = cfg.get("User", {})
@@ -109,7 +98,6 @@ def get_tokens():
     except Exception:
         return 0
 
-# 累加 Token 到 other.ini 的 [User] 下
 def add_tokens(n):
     global TOKEN_USED
     if n <= 0:
@@ -124,46 +112,139 @@ def add_tokens(n):
     user["Token"] = str(cur + n)
     write_other_ini(cfg)
 
-# 启动时检查 model.json，打包 model/ 目录为 <模型名>.model
-def pack_model():
-    global MODEL_PACK_PATH, MODEL_NAME
-    MODEL_NAME = "xenon-v2.0-flash"
-    if not os.path.isfile(MODEL_JSON):
-        return
-    try:
-        with open(MODEL_JSON, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        if meta.get("model"):
-            MODEL_NAME = str(meta["model"]).replace("v1.1", "v2.0")
-    except Exception:
-        pass
-    pack_path = os.path.join(BASE_DIR, MODEL_NAME + ".model")
-    with tarfile.open(pack_path, "w:xz") as tar:
-        tar.add(MODEL_DIR, arcname="model")
-    MODEL_PACK_PATH = pack_path
+def spin_line(text, stop_event):
+    frames = "|/-\\"
+    i = 0
+    while not stop_event.is_set():
+        sys.stdout.write(f"\r{text} {frames[i % 4]}")
+        sys.stdout.flush()
+        i += 1
+        time.sleep(0.12)
 
-# 查表：从打包文件里读取 model/corpus/<key>
-def lookup_corpus(user_input):
+def clear_line():
+    sys.stdout.write("\r" + " " * 80 + "\r")
+    sys.stdout.flush()
+
+def read_config_entry(model_dir):
+    cfg_json = os.path.join(model_dir, "config.json")
+    if not os.path.isfile(cfg_json):
+        return None
+    try:
+        with open(cfg_json, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        return None
+    arr = cfg.get("model")
+    if isinstance(arr, list) and arr:
+        return arr[0]
+    return None
+
+def pack_model_dir(model_dir, pack_path):
+    os.makedirs(os.path.dirname(pack_path), exist_ok=True)
+    with tarfile.open(pack_path, "w:xz") as tar:
+        cfg_json = os.path.join(model_dir, "config.json")
+        mod_json = os.path.join(model_dir, "model.json")
+        if os.path.isfile(cfg_json):
+            tar.add(cfg_json, arcname="config.json")
+        if os.path.isfile(mod_json):
+            tar.add(mod_json, arcname="model.json")
+        corpus_dir = os.path.join(model_dir, "corpus")
+        if os.path.isdir(corpus_dir):
+            for fn in sorted(os.listdir(corpus_dir)):
+                full = os.path.join(corpus_dir, fn)
+                if os.path.isfile(full):
+                    tar.add(full, arcname="corpus/" + fn)
+
+def build_all_models():
+    os.makedirs(BUILD_MODEL_DIR, exist_ok=True)
+    if not os.path.isdir(MODEL_SRC_DIR):
+        return []
+    built = []
+    for dirname in sorted(os.listdir(MODEL_SRC_DIR)):
+        model_dir = os.path.join(MODEL_SRC_DIR, dirname)
+        if not os.path.isdir(model_dir):
+            continue
+        entry = read_config_entry(model_dir)
+        if not entry:
+            continue
+        cid = entry.get("id", dirname)
+        if cid not in ENABLED_MODELS:
+            continue
+        pack_path = os.path.join(BUILD_MODEL_DIR, f"{cid}.model")
+        pack_model_dir(model_dir, pack_path)
+        built.append((cid, entry, pack_path))
+    return built
+
+def load_model_from_pack(model_id, entry, pack_path):
+    name = entry.get("name", model_id)
+    parameters = entry.get("parameters", "0B")
+    moe = entry.get("MoE", False)
+    activate = entry.get("activate", "0B")
+
+    corpus_mem = {}
+    with tarfile.open(pack_path, "r:xz") as tar:
+        for m in tar.getmembers():
+            if not m.isfile():
+                continue
+            if not m.name.startswith("corpus/"):
+                continue
+            raw_key = m.name[len("corpus/"):]
+            if "/" in raw_key:
+                continue
+            norm_key = normalize_text(raw_key)
+            if not norm_key:
+                continue
+            f = tar.extractfile(m)
+            if f is None:
+                continue
+            corpus_mem[norm_key] = f.read().decode("utf-8")
+
+    LOADED_MODELS[model_id] = {
+        "name": name,
+        "id": model_id,
+        "parameters": parameters,
+        "MoE": moe,
+        "activate": activate,
+        "corpus": corpus_mem,
+        "pack_path": pack_path,
+    }
+    MODEL_ORDER.append(model_id)
+
+def load_all_models():
+    os.makedirs(BUILD_MODEL_DIR, exist_ok=True)
+    if not os.path.isdir(MODEL_SRC_DIR):
+        return
+    for dirname in sorted(os.listdir(MODEL_SRC_DIR)):
+        model_dir = os.path.join(MODEL_SRC_DIR, dirname)
+        if not os.path.isdir(model_dir):
+            continue
+        entry = read_config_entry(model_dir)
+        if not entry:
+            continue
+        cid = entry.get("id", dirname)
+        if cid not in ENABLED_MODELS:
+            continue
+        pack_path = os.path.join(BUILD_MODEL_DIR, f"{cid}.model")
+        if not os.path.isfile(pack_path):
+            pack_model_dir(model_dir, pack_path)
+        load_model_from_pack(cid, entry, pack_path)
+
+def lookup_corpus(model_id, user_input):
+    m = LOADED_MODELS.get(model_id)
+    if not m and LOADED_MODELS:
+        m = LOADED_MODELS[MODEL_ORDER[0]]
+    if not m:
+        return FALLBACK_TEXT
     key = normalize_text(user_input)
     if not key:
         return FALLBACK_TEXT
-    if not MODEL_PACK_PATH or not os.path.isfile(MODEL_PACK_PATH):
-        return FALLBACK_TEXT
-    member_name = "model/corpus/" + key
-    try:
-        with tarfile.open(MODEL_PACK_PATH, "r:xz") as tar:
-            try:
-                member = tar.getmember(member_name)
-            except KeyError:
-                return FALLBACK_TEXT
-            f = tar.extractfile(member)
-            if f is None:
-                return FALLBACK_TEXT
-            return f.read().decode("utf-8")
-    except Exception:
-        return FALLBACK_TEXT
+    if key in m["corpus"]:
+        return m["corpus"][key]
+    for k, v in m["corpus"].items():
+        if normalize_text(k) == key:
+            return v
+    return FALLBACK_TEXT
 
-# 估算 token：按 2/3/4/1 字一个 token，概率 2>3>1>4
 def estimate_tokens(text):
     if not text:
         return 0
@@ -179,50 +260,50 @@ def estimate_tokens(text):
         per = 4
     return max(1, (n + per - 1) // per)
 
-# 从请求体中提取用户输入文本
+def _collect_text(obj):
+    texts = []
+    if isinstance(obj, str):
+        texts.append(obj)
+    elif isinstance(obj, dict):
+        if obj.get("type") in ("text", "input_text", "output_text") and isinstance(obj.get("text"), str):
+            texts.append(obj["text"])
+        for k in ("content", "input", "text"):
+            if k in obj:
+                texts.extend(_collect_text(obj[k]))
+        if "messages" in obj:
+            texts.extend(_collect_text(obj["messages"]))
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, dict) and item.get("role") == "assistant":
+                continue
+            texts.extend(_collect_text(item))
+    return texts
+
 def extract_user_text(data, api_type):
     messages = data.get("messages")
-    if messages and isinstance(messages, list):
+    if isinstance(messages, list):
         for msg in reversed(messages):
-            if msg.get("role") == "user":
-                content = msg.get("content")
-                if isinstance(content, str):
-                    return content
-                elif isinstance(content, list):
-                    texts = []
-                    for part in content:
-                        if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
-                            texts.append(part.get("text", ""))
-                    if texts:
-                        return " ".join(texts)
-        if messages:
-            last = messages[-1]
-            content = last.get("content")
-            if isinstance(content, str):
-                return content
-    if api_type == "responses":
-        inp = data.get("input")
-        if isinstance(inp, str):
-            return inp
+            if isinstance(msg, dict) and msg.get("role") == "user":
+                t = _collect_text(msg)
+                if t:
+                    return t[-1]
+    inp = data.get("input")
+    if inp is not None:
         if isinstance(inp, list):
-            texts = []
-            for item in inp:
-                if isinstance(item, dict):
-                    if item.get("type") in ("text", "input_text"):
-                        texts.append(item.get("text", ""))
-                    elif item.get("role") == "user":
-                        c = item.get("content")
-                        if isinstance(c, str):
-                            texts.append(c)
-                        elif isinstance(c, list):
-                            for part in c:
-                                if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
-                                    texts.append(part.get("text", ""))
-            if texts:
-                return " ".join(texts)
-    return ""
+            for item in reversed(inp):
+                if isinstance(item, dict) and item.get("role") == "user":
+                    t = _collect_text(item)
+                    if t:
+                        return t[-1]
+        t = _collect_text(inp)
+        if t:
+            return t[-1]
+    t = _collect_text(data)
+    return t[-1] if t else ""
 
-# API Key 校验：从请求头或 body 取 key，sha256 后与 other.ini 中所有 key 比对
+def extract_xefex_user_text(data):
+    return extract_user_text(data, "xefex")
+
 def check_api_key():
     key = None
     auth = request.headers.get("Authorization", "")
@@ -242,22 +323,27 @@ def check_api_key():
             return True
     return False
 
-# ---------- 日志 ----------
-def write_log(level, status_code, protocol):
+def write_log(level, status_code, ai_proto):
     ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-    line = f"[{ts}] [{level}] {status_code} {protocol}"
+    line = f"[{ts}] [{level}] {status_code} {ai_proto}"
     print(line, flush=True)
     REQUEST_LOGS.append(line)
     if len(REQUEST_LOGS) > 200:
         REQUEST_LOGS[:] = REQUEST_LOGS[-200:]
 
-# ---------- OpenAI Chat Completions ----------
+def first_model():
+    if MODEL_ORDER:
+        return MODEL_ORDER[0]
+    if ENABLED_MODELS:
+        return ENABLED_MODELS[0]
+    return "xenon-v2.0-flash"
+
 def openai_chat_response(data, content_text):
     return {
         "id": "chatcmpl-test",
         "object": "chat.completion",
         "created": int(time.time()),
-        "model": data.get("model", MODEL),
+        "model": data.get("model", first_model()),
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": content_text},
@@ -267,7 +353,7 @@ def openai_chat_response(data, content_text):
     }
 
 def openai_chat_stream(data, content_text):
-    model = data.get("model", MODEL)
+    model = data.get("model", first_model())
     chunk_base = {"id": "chatcmpl-test", "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
     chunks = [
         {**chunk_base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]},
@@ -278,13 +364,12 @@ def openai_chat_stream(data, content_text):
         yield f"data: {json.dumps(c, ensure_ascii=False)}\n\n"
     yield "data: [DONE]\n\n"
 
-# ---------- OpenAI Responses ----------
 def openai_responses_response(data, content_text):
     return {
         "id": "resp_test",
         "object": "response",
         "created_at": int(time.time()),
-        "model": data.get("model", MODEL),
+        "model": data.get("model", first_model()),
         "output": [{
             "id": "msg_test",
             "type": "message",
@@ -296,7 +381,7 @@ def openai_responses_response(data, content_text):
     }
 
 def openai_responses_stream(data, content_text):
-    model = data.get("model", MODEL)
+    model = data.get("model", first_model())
     events = [
         {"type": "response.created", "response": {"id": "resp_test", "object": "response", "model": model, "status": "in_progress"}},
         {"type": "response.output_item.added", "output_index": 0, "item": {"id": "msg_test", "type": "message", "status": "in_progress", "role": "assistant", "content": []}},
@@ -308,13 +393,12 @@ def openai_responses_stream(data, content_text):
     for e in events:
         yield f"event: {e['type']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
 
-# ---------- Anthropic Messages ----------
 def anthropic_response(data, content_text):
     return {
         "id": "msg_test_001",
         "type": "message",
         "role": "assistant",
-        "model": data.get("model", MODEL),
+        "model": data.get("model", first_model()),
         "content": [{"type": "text", "text": content_text}],
         "stop_reason": "end_turn",
         "stop_sequence": None,
@@ -322,7 +406,7 @@ def anthropic_response(data, content_text):
     }
 
 def anthropic_stream(data, content_text):
-    model = data.get("model", MODEL)
+    model = data.get("model", first_model())
     events = [
         ("message_start", {"type": "message_start", "message": {"id": "msg_test_001", "type": "message", "role": "assistant", "content": [], "model": model, "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 0}}}),
         ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
@@ -334,11 +418,13 @@ def anthropic_stream(data, content_text):
     for name, payload in events:
         yield f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
-# ---------- Xefex/2.0 ----------
 def xefex_flat(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 def xefex_models_response():
+    models = []
+    for mid in MODEL_ORDER:
+        models.append({"id": mid, "name": LOADED_MODELS[mid]["name"]})
     return {
         "code": 0,
         "message": "ok",
@@ -346,12 +432,12 @@ def xefex_models_response():
             "agent": "Xenon",
             "protocol": "Xefex/2.0",
             "server": "xfxz",
-            "models": [{"id": "xenon-v2.0-flash"}],
+            "models": models,
             "format": "Xefex-Flat"
         }
     }
 
-def xefex_chat_response(content_text, prompt_tokens=1, completion_tokens=1):
+def xefex_chat_response(model_id, content_text, prompt_tokens=1, completion_tokens=1):
     return {
         "code": 0,
         "message": "ok",
@@ -360,7 +446,7 @@ def xefex_chat_response(content_text, prompt_tokens=1, completion_tokens=1):
             "protocol": "Xefex/2.0",
             "server": "xfxz",
             "reply": content_text,
-            "model": "xenon-v2.0-flash",
+            "model": model_id,
             "format": "Xefex-Flat",
             "token": {
                 "prompt": prompt_tokens,
@@ -370,33 +456,27 @@ def xefex_chat_response(content_text, prompt_tokens=1, completion_tokens=1):
         }
     }
 
-def xefex_chat_stream(content_text):
-    yield "data: " + xefex_flat({"type": "start", "agent": "Xenon", "protocol": "Xefex/2.0", "server": "xfxz", "model": "xenon-v2.0-flash"}) + "\n\n"
+def xefex_chat_stream(model_id, content_text):
+    yield "data: " + xefex_flat({"type": "start", "agent": "Xenon", "protocol": "Xefex/2.0", "server": "xfxz", "model": model_id}) + "\n\n"
     yield "data: " + xefex_flat({"type": "delta", "reply": content_text}) + "\n\n"
     yield "data: " + xefex_flat({"type": "done", "token": {"prompt": 1, "completion": 1, "total": 2}}) + "\n\n"
     yield "data: [DONE]\n\n"
 
-def extract_xefex_user_text(data):
-    messages = data.get("messages")
-    if messages and isinstance(messages, list):
-        for msg in reversed(messages):
-            if msg.get("role") == "user":
-                content = msg.get("content")
-                if isinstance(content, str):
-                    return content
-                elif isinstance(content, list):
-                    texts = []
-                    for part in content:
-                        if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
-                            texts.append(part.get("text", ""))
-                    if texts:
-                        return " ".join(texts)
-    return ""
-
-# ---------- 请求后日志 ----------
 @app.after_request
 def after_request(response):
-    proto = request.environ.get("SERVER_PROTOCOL", "HTTP/1.1")
+    path = request.path
+    if path.startswith("/v2.0"):
+        ai_proto = "Xefex/2.0"
+    elif path.startswith("/v1/messages"):
+        ai_proto = "Anthropic Messages"
+    elif path.startswith("/v1/responses"):
+        ai_proto = "OpenAI Responses"
+    elif path.startswith("/v1/chat/completions"):
+        ai_proto = "OpenAI Components"
+    elif path.startswith("/v1"):
+        ai_proto = "OpenAI Models"
+    else:
+        ai_proto = "Web"
     code = response.status_code
     if code >= 500:
         level = "错误"
@@ -404,10 +484,9 @@ def after_request(response):
         level = "警告"
     else:
         level = "普通"
-    write_log(level, code, proto)
+    write_log(level, code, ai_proto)
     return response
 
-# ---------- 路由：根目录与静态资源 ----------
 @app.route("/", methods=["GET"])
 def root():
     if not GUI_ENABLED:
@@ -418,14 +497,14 @@ def root():
 def assets(filename):
     return send_from_directory(ASSETS_DIR, filename)
 
-# ---------- 路由：API 接口（全部校验 API Key） ----------
 @app.route(f"{API_PREFIX}/chat/completions", methods=["POST"])
 def chat_completions():
     if not check_api_key():
         return jsonify({"error": "invalid api key"}), 401
     data = request.get_json(silent=True) or {}
+    mid = data.get("model", first_model())
     user_input = extract_user_text(data, "chat")
-    content_text = lookup_corpus(user_input)
+    content_text = lookup_corpus(mid, user_input)
     add_tokens(estimate_tokens(user_input) + estimate_tokens(content_text))
     if data.get("stream"):
         return Response(openai_chat_stream(data, content_text), mimetype="text/event-stream")
@@ -436,8 +515,9 @@ def responses():
     if not check_api_key():
         return jsonify({"error": "invalid api key"}), 401
     data = request.get_json(silent=True) or {}
+    mid = data.get("model", first_model())
     user_input = extract_user_text(data, "responses")
-    content_text = lookup_corpus(user_input)
+    content_text = lookup_corpus(mid, user_input)
     add_tokens(estimate_tokens(user_input) + estimate_tokens(content_text))
     if data.get("stream"):
         return Response(openai_responses_stream(data, content_text), mimetype="text/event-stream")
@@ -448,8 +528,9 @@ def messages():
     if not check_api_key():
         return jsonify({"error": "invalid api key"}), 401
     data = request.get_json(silent=True) or {}
+    mid = data.get("model", first_model())
     user_input = extract_user_text(data, "anthropic")
-    content_text = lookup_corpus(user_input)
+    content_text = lookup_corpus(mid, user_input)
     add_tokens(estimate_tokens(user_input) + estimate_tokens(content_text))
     if data.get("stream"):
         return Response(anthropic_stream(data, content_text), mimetype="text/event-stream")
@@ -459,7 +540,10 @@ def messages():
 def models():
     if not check_api_key():
         return jsonify({"error": "invalid api key"}), 401
-    return jsonify({"data": [{"id": m, "object": "model", "type": "model"} for m in MODELS]})
+    data = []
+    for mid in MODEL_ORDER:
+        data.append({"id": mid, "object": "model", "type": "model", "name": LOADED_MODELS[mid]["name"]})
+    return jsonify({"data": data})
 
 @app.route("/v2.0/models", methods=["GET"])
 def xefex_models():
@@ -472,14 +556,14 @@ def xefex_chat():
     if not check_api_key():
         return Response(xefex_flat({"code": 401, "message": "invalid api key"}), mimetype="application/json", status=401)
     data = request.get_json(silent=True) or {}
+    mid = data.get("model", first_model())
     user_input = extract_xefex_user_text(data)
-    content_text = lookup_corpus(user_input)
+    content_text = lookup_corpus(mid, user_input)
     add_tokens(estimate_tokens(user_input) + estimate_tokens(content_text))
     if data.get("stream"):
-        return Response(xefex_chat_stream(content_text), mimetype="text/event-stream")
-    return Response(xefex_flat(xefex_chat_response(content_text)), mimetype="application/json")
+        return Response(xefex_chat_stream(mid, content_text), mimetype="text/event-stream")
+    return Response(xefex_flat(xefex_chat_response(mid, content_text)), mimetype="application/json")
 
-# ---------- GUI 接口 ----------
 LOGIN_STATE = {"ok": False, "need_change": False}
 
 @app.route("/gui/login", methods=["POST"])
@@ -503,7 +587,12 @@ def gui_login():
 
 @app.route("/gui/dashboard", methods=["GET"])
 def gui_dashboard():
-    return jsonify({"model": MODEL_NAME, "tokens": get_tokens()})
+    if MODEL_ORDER:
+        default_name = LOADED_MODELS[MODEL_ORDER[0]]["name"]
+    else:
+        default_name = first_model()
+    models = [{"id": mid, "name": LOADED_MODELS[mid]["name"]} for mid in MODEL_ORDER]
+    return jsonify({"model": default_name, "tokens": get_tokens(), "models": models})
 
 @app.route("/gui/logs", methods=["GET"])
 def gui_logs():
@@ -589,13 +678,24 @@ if __name__ == "__main__":
     TOKEN_USED = get_tokens()
     GUI_MODE = "-gui" in sys.argv
 
-    print(f"语料目录: {CORPUS_DIR}", flush=True)
-    print(f"监听地址: http://{HOST}:{PORT}", flush=True)
-    pack_model()
-    if MODEL_PACK_PATH:
-        print(f"模型包: {MODEL_PACK_PATH}", flush=True)
-    else:
-        print("模型包: 未找到 model/model.json，跳过打包", flush=True)
+    stop_event = threading.Event()
+    t = threading.Thread(target=spin_line, args=("Building model...", stop_event), daemon=True)
+    t.start()
+    build_all_models()
+    time.sleep(3.0)
+    stop_event.set()
+    t.join(timeout=1)
+    clear_line()
+
+    stop_event = threading.Event()
+    t = threading.Thread(target=spin_line, args=("Loading model...", stop_event), daemon=True)
+    t.start()
+    load_all_models()
+    time.sleep(3.0)
+    stop_event.set()
+    t.join(timeout=1)
+    sys.stdout.write("\rLoading model...      ok\n")
+    sys.stdout.flush()
 
     if GUI_MODE:
         env = os.environ.copy()
