@@ -260,11 +260,24 @@ def estimate_tokens(text):
         per = 4
     return max(1, (n + per - 1) // per)
 
+def _skip_tool_obj(obj):
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("role") in ("tool", "function"):
+        return True
+    if "tool_calls" in obj or "function_call" in obj:
+        return True
+    if obj.get("type") in ("tool_use", "tool_result", "function_call", "function_response"):
+        return True
+    return False
+
 def _collect_text(obj):
     texts = []
     if isinstance(obj, str):
         texts.append(obj)
     elif isinstance(obj, dict):
+        if _skip_tool_obj(obj):
+            return texts
         if obj.get("type") in ("text", "input_text", "output_text") and isinstance(obj.get("text"), str):
             texts.append(obj["text"])
         for k in ("content", "input", "text"):
@@ -274,8 +287,11 @@ def _collect_text(obj):
             texts.extend(_collect_text(obj["messages"]))
     elif isinstance(obj, list):
         for item in obj:
-            if isinstance(item, dict) and item.get("role") == "assistant":
-                continue
+            if isinstance(item, dict):
+                if item.get("role") in ("assistant", "tool", "function"):
+                    continue
+                if _skip_tool_obj(item):
+                    continue
             texts.extend(_collect_text(item))
     return texts
 
@@ -283,8 +299,15 @@ def extract_user_text(data, api_type):
     messages = data.get("messages")
     if isinstance(messages, list):
         for msg in reversed(messages):
-            if isinstance(msg, dict) and msg.get("role") == "user":
+            if isinstance(msg, dict) and msg.get("role") == "user" and not _skip_tool_obj(msg):
                 t = _collect_text(msg)
+                if t:
+                    return t[-1]
+    contents = data.get("contents")
+    if isinstance(contents, list):
+        for item in reversed(contents):
+            if isinstance(item, dict) and item.get("role") == "user":
+                t = _collect_text(item)
                 if t:
                     return t[-1]
     inp = data.get("input")
@@ -311,6 +334,8 @@ def check_api_key():
         key = auth[7:].strip()
     if not key:
         key = request.headers.get("x-api-key")
+    if not key:
+        key = request.headers.get("x-goog-api-key")
     if not key:
         data = request.get_json(silent=True) or {}
         key = data.get("api_key")
@@ -462,6 +487,29 @@ def xefex_chat_stream(model_id, content_text):
     yield "data: " + xefex_flat({"type": "done", "token": {"prompt": 1, "completion": 1, "total": 2}}) + "\n\n"
     yield "data: [DONE]\n\n"
 
+def gemini_response(model_id, content_text):
+    return {
+        "candidates": [{
+            "content": {"role": "model", "parts": [{"text": content_text}]},
+            "finishReason": "STOP",
+            "index": 0
+        }],
+        "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+        "modelVersion": model_id
+    }
+
+def gemini_stream(model_id, content_text):
+    payload = {
+        "candidates": [{
+            "content": {"role": "model", "parts": [{"text": content_text}]},
+            "finishReason": "STOP",
+            "index": 0
+        }],
+        "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+        "modelVersion": model_id
+    }
+    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
 @app.after_request
 def after_request(response):
     path = request.path
@@ -473,6 +521,8 @@ def after_request(response):
         ai_proto = "OpenAI Responses"
     elif path.startswith("/v1/chat/completions"):
         ai_proto = "OpenAI Components"
+    elif path.startswith("/v1beta") or path.startswith("/v1/models/gemini"):
+        ai_proto = "Google Gemini"
     elif path.startswith("/v1"):
         ai_proto = "OpenAI Models"
     else:
@@ -563,6 +613,21 @@ def xefex_chat():
     if data.get("stream"):
         return Response(xefex_chat_stream(mid, content_text), mimetype="text/event-stream")
     return Response(xefex_flat(xefex_chat_response(mid, content_text)), mimetype="application/json")
+
+@app.route("/v1beta/models/<path:model_action>", methods=["POST"])
+def gemini_generate(model_action):
+    if not check_api_key():
+        return jsonify({"error": "invalid api key"}), 401
+    parts = model_action.split(":")
+    model_id = parts[0]
+    action = parts[1] if len(parts) > 1 else "generateContent"
+    data = request.get_json(silent=True) or {}
+    user_input = extract_user_text(data, "gemini")
+    content_text = lookup_corpus(model_id, user_input)
+    add_tokens(estimate_tokens(user_input) + estimate_tokens(content_text))
+    if action.startswith("streamGenerateContent"):
+        return Response(gemini_stream(model_id, content_text), mimetype="text/event-stream")
+    return jsonify(gemini_response(model_id, content_text))
 
 LOGIN_STATE = {"ok": False, "need_change": False}
 
