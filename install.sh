@@ -72,7 +72,7 @@ printf "  ${GREEN}1)${NC} Gitee 镜像（国内推荐）\n"
 printf "  ${GREEN}2)${NC} GitHub 源站\n"
 printf "\n"
 ask "请输入 1 或 2（默认 1）："
-read -r SOURCE_CHOICE
+read -r SOURCE_CHOICE < /dev/tty
 SOURCE_CHOICE="${SOURCE_CHOICE:-1}"
 
 if [ "$SOURCE_CHOICE" = "2" ]; then
@@ -95,7 +95,7 @@ printf "    · 安装 ${CYAN}xenon${NC} 到 ${CYAN}%s${NC}\n" "$BIN_DIR"
 printf "    · 将 ${CYAN}%s${NC} 加入 PATH\n" "$BIN_DIR"
 printf "\n"
 ask "确认安装？[y/N]："
-read -r CONFIRM
+read -r CONFIRM < /dev/tty
 if [ "$CONFIRM" != "y" ] && [ "$CONFIRM" != "Y" ] && [ "$CONFIRM" != "yes" ] && [ "$CONFIRM" != "YES" ]; then
   err "已取消安装"
   exit 0
@@ -107,7 +107,7 @@ mkdir -p "$INSTALL_ROOT/projects" "$BIN_DIR"
 if [ -d "$PROJECT_DIR" ]; then
   warn "目录已存在：$PROJECT_DIR"
   ask "是否删除后重新克隆？[y/N]："
-  read -r RECLONE
+  read -r RECLONE < /dev/tty
   if [ "$RECLONE" = "y" ] || [ "$RECLONE" = "Y" ] || [ "$RECLONE" = "yes" ] || [ "$RECLONE" = "YES" ]; then
     rm -rf "$PROJECT_DIR"
   else
