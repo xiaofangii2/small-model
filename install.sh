@@ -185,12 +185,14 @@ ok "Python 依赖安装完成"
 printf "  虚拟环境：${DIM}%s${NC}\n" "$VENV_DIR"
 
 step "第 5 步 / 共 6 步：配置 PATH"
-SHELL_RC=""
-case "$SHELL" in
-  */zsh) SHELL_RC="$HOME/.zshrc" ;;
-  */bash) SHELL_RC="$HOME/.bashrc" ;;
-  *) SHELL_RC="$HOME/.profile" ;;
-esac
+SHELL_RC="$HOME/.profile"
+if [ -n "$SHELL" ]; then
+  if [[ "$SHELL" == *zsh ]]; then
+    SHELL_RC="$HOME/.zshrc"
+  elif [[ "$SHELL" == *bash ]]; then
+    SHELL_RC="$HOME/.bashrc"
+  fi
+fi
 
 PATH_LINE="export PATH=\"$BIN_DIR:\$PATH\""
 if [ -f "$SHELL_RC" ] && grep -Fq "$BIN_DIR" "$SHELL_RC"; then
